@@ -1,12 +1,18 @@
 # rifle-viewer
 
-Public 3D viewer for the CR-10 sci-fi rifle, published at https://phronesis-space.github.io/rifle-viewer/.
+Public 3D viewer for Phronesis space tools, published at https://phronesis-space.github.io/rifle-viewer/.
 
-## v7 (default)
+The main page title is **Phronesis space tools 3D viewer**. The CR-10 rifle v7 is still the default model. Open a model directly with a URL query, for example [https://phronesis-space.github.io/rifle-viewer/?model=rover](https://phronesis-space.github.io/rifle-viewer/?model=rover).
+
+## v7 rifle (default)
 
 `index.html` loads `rifle_v7.glb` — the approved v7 textured model with the no-wear finish. The file is a Y-up glTF binary with embedded PBR textures on the main body (base color, OpenGL normals, roughness, metallic, and emissives). Orientation is muzzle right, grip down, optic up.
 
-Modes: Shaded, Wireframe (black edges on white), X-ray. View presets: side, other side, top, bottom, muzzle, stock, three-quarter.
+Modes: Shaded, Wireframe (black edges on white), X-ray. View presets: side, other side, top, bottom, muzzle, stock, three-quarter. The camera auto-fits each model's bounding box when you switch models.
+
+## Lunar rover v2 (WIP)
+
+Selectable from the model switcher, or at `?model=rover`. `lunar_rover_v2_wip.glb` is the enclosed lunar rover concept v2 (work in progress): a sealed pressurized hull, wraparound glass canopy, and a rear airlock built into the body. Y-up, wheels down, cabin upright, nose along +Z. The canopy and airlock windows use a transparent transmission material.
 
 ## v5b models
 

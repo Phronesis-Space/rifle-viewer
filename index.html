@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CR-10 rifle v7 3D viewer</title>
+<title>Phronesis space tools 3D viewer</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111;background:#fff}
@@ -44,8 +44,8 @@ th{width:200px;font-weight:600}
 </head>
 <body>
 <main>
-<h1>CR-10 rifle v7 3D viewer</h1>
-<div class="sub">The approved v7 textured model, with the no-wear finish. Older v5b meshes are still available. Drag to orbit, scroll or pinch to zoom, shift-drag or right-drag to pan, double-click to reset to the side view (muzzle right, grip down, optic up). <a href="fpv.html" style="margin-left:8px;font-weight:600">FPV mode (v6 rifle) &rarr;</a></div>
+<h1>Phronesis space tools 3D viewer</h1>
+<div class="sub" id="sub"></div>
 <div class="row" id="models"></div>
 <div class="row" id="modes"></div>
 <div class="stage"><canvas id="cv"></canvas></div>
@@ -63,10 +63,31 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 
-const GLB_URL = new URL('./rifle_v7.glb', import.meta.url).href;
-
 const MODELS = [
-  {value:'v7', label:'v7 textured'},
+  {
+    value:'v7',
+    label:'CR-10 rifle v7',
+    file:'rifle_v7.glb',
+    blurb:'The approved v7 textured model, with the no-wear finish. Drag to orbit, scroll or pinch to zoom, shift-drag or right-drag to pan, double-click to reset the view.',
+    source:'rifle_v7.glb, exported from the approved v7 textured model (no-wear finish)',
+    orient:'muzzle right, grip down, optic up (Y-up glTF)',
+    leftOut:'cameras, lights, ground, sky dome, and any aim-line helpers',
+    viewFront:'Muzzle end',
+    viewBack:'Stock end',
+    extraProps:[['Older versions','v5b low-poly, high-poly, exploded, and animated explode remain in the v5b viewer']],
+  },
+  {
+    value:'rover',
+    label:'Lunar rover v2 (WIP)',
+    file:'lunar_rover_v2_wip.glb',
+    blurb:'Enclosed lunar rover concept v2 (work in progress): a sealed pressurized hull, wraparound glass canopy, and a rear airlock built into the body. Drag to orbit, scroll or pinch to zoom, shift-drag or right-drag to pan, double-click to reset the view.',
+    source:'lunar_rover_v2_wip.glb, exported from lunar_rover_concept_v2_wip.glb (WIP concept, untextured)',
+    orient:'wheels down, cabin upright, nose along +Z (Y-up glTF)',
+    leftOut:'construction helpers only; glass uses the exported transparent transmission material',
+    viewFront:'Front',
+    viewBack:'Rear',
+    extraProps:[],
+  },
   {value:'lp', label:'v5b Low-poly fused', href:'v5.html?model=lp'},
   {value:'hp', label:'v5b High-poly assembled', href:'v5.html?model=hp'},
   {value:'hpx', label:'v5b Fully exploded', href:'v5.html?model=hpx'},
@@ -77,13 +98,13 @@ const MODES = [
   {value:'wire', label:'Wireframe'},
   {value:'xray', label:'X-ray'},
 ];
-const VIEWS = [
+const VIEW_ORDER = [
   {value:'side', label:'Side'},
   {value:'other', label:'Other side'},
   {value:'top', label:'Top'},
   {value:'bottom', label:'Bottom'},
-  {value:'front', label:'Muzzle end'},
-  {value:'back', label:'Stock end'},
+  {value:'front', label:'Front'},
+  {value:'back', label:'Rear'},
   {value:'3q', label:'Three-quarter'},
 ];
 
@@ -99,7 +120,7 @@ renderer.shadowMap.enabled=false;
 const scene=new THREE.Scene();
 scene.background=new THREE.Color(0xffffff);
 
-const camera=new THREE.PerspectiveCamera(35, 2, 0.01, 20);
+const camera=new THREE.PerspectiveCamera(35, 2, 0.01, 100);
 const controls=new OrbitControls(camera, canvas);
 controls.enableDamping=true;
 controls.dampingFactor=0.08;
@@ -122,12 +143,16 @@ scene.add(rim);
 scene.add(new THREE.AmbientLight(0xffffff, 0.25));
 
 let root=null;
+let currentModel=null;
 let box=new THREE.Box3();
 let center=new THREE.Vector3();
 let size=new THREE.Vector3();
 let radius=0.6;
+let longAxis='x';
 let mode='shaded';
 const helpers=[];
+const loader=new GLTFLoader();
+let loadToken=0;
 
 function resize(){
   const w=canvas.clientWidth||canvas.parentElement.clientWidth;
@@ -147,6 +172,10 @@ function clearHelpers(){
     h.material&&h.material.dispose();
   }
   helpers.length=0;
+}
+
+function isTransmissive(mat){
+  return !!(mat && (mat.transmission>0 || (mat.userData && mat.userData.gltfExtensions && mat.userData.gltfExtensions.KHR_materials_transmission)));
 }
 
 function applyMode(m){
@@ -170,7 +199,10 @@ function applyMode(m){
         }
       }
     });
-    $('note').textContent='Shaded PBR from the v7 GLB: base color, normals, roughness/metallic, and emissive glows. Studio lighting over a white ground.';
+    const glassNote=currentModel&&currentModel.value==='rover'
+      ? 'Shaded PBR from the rover GLB, including the transparent canopy and airlock glass. Studio lighting over a white ground.'
+      : 'Shaded PBR from the v7 GLB: base color, normals, roughness/metallic, and emissive glows. Studio lighting over a white ground.';
+    $('note').textContent=glassNote;
     return;
   }
   // Wireframe / x-ray: black edges on white, per Zach's rule
@@ -188,32 +220,12 @@ function applyMode(m){
     o.add(lines);
     helpers.push(lines, edges);
     if(m==='wire'){
-      // hidden-line: white surfaces hide edges behind them
       o.visible=true;
-      const mats=Array.isArray(o.material)?o.material:[o.material];
-      for(const mat of mats){
-        if(!mat) continue;
-        if(!mat.userData._opaque){
-          mat.userData._opaque=true;
-          mat.userData._transp=!!mat.transparent;
-          mat.userData._opacity=mat.opacity;
-          mat.userData._depth=mat.depthWrite;
-        }
-        const hide=mat.clone();
-        hide.map=null; hide.normalMap=null; hide.emissiveMap=null; hide.roughnessMap=null; hide.metalnessMap=null;
-        hide.color=new THREE.Color(0xffffff);
-        hide.emissive=new THREE.Color(0x000000);
-        hide.metalness=0; hide.roughness=1;
-        hide.transparent=false; hide.opacity=1; hide.depthWrite=true; hide.wireframe=false;
-        // keep original, we'll swap via a dedicated overlay mesh? Simpler: set this mesh material temporarily
-      }
-      // replace materials with white clay for hidden-line
       if(!o.userData._origMat) o.userData._origMat=o.material;
       const clay=new THREE.MeshBasicMaterial({color:0xffffff, side:THREE.FrontSide});
       o.material=clay;
       helpers.push(clay);
     }else{
-      // x-ray: faint faces, all edges
       if(!o.userData._origMat) o.userData._origMat=o.material;
       const ghost=new THREE.MeshBasicMaterial({color:0x000000, transparent:true, opacity:0.06, side:THREE.DoubleSide, depthWrite:false});
       o.material=ghost;
@@ -242,17 +254,24 @@ function setView(name){
   const c=center.clone();
   const d=radius*2.35;
   const pos=new THREE.Vector3();
-  if(name==='side') pos.set(c.x, c.y, c.z+d);
-  else if(name==='other') pos.set(c.x, c.y, c.z-d);
+  const alongZ=longAxis==='z';
+  if(name==='side') alongZ ? pos.set(c.x+d, c.y, c.z) : pos.set(c.x, c.y, c.z+d);
+  else if(name==='other') alongZ ? pos.set(c.x-d, c.y, c.z) : pos.set(c.x, c.y, c.z-d);
   else if(name==='top') pos.set(c.x, c.y+d, c.z);
   else if(name==='bottom') pos.set(c.x, c.y-d, c.z);
-  else if(name==='front') pos.set(c.x+d, c.y, c.z);
-  else if(name==='back') pos.set(c.x-d, c.y, c.z);
-  else if(name==='3q') pos.set(c.x+d*0.55, c.y+d*0.28, c.z+d*0.85);
+  else if(name==='front') alongZ ? pos.set(c.x, c.y, c.z+d) : pos.set(c.x+d, c.y, c.z);
+  else if(name==='back') alongZ ? pos.set(c.x, c.y, c.z-d) : pos.set(c.x-d, c.y, c.z);
+  else if(name==='3q'){
+    if(alongZ) pos.set(c.x+d*0.85, c.y+d*0.28, c.z+d*0.55);
+    else pos.set(c.x+d*0.55, c.y+d*0.28, c.z+d*0.85);
+  }else{
+    alongZ ? pos.set(c.x+d, c.y, c.z) : pos.set(c.x, c.y, c.z+d);
+  }
   camera.position.copy(pos);
   camera.up.set(0,1,0);
   if(name==='top'||name==='bottom'){
-    camera.up.set(0,0, name==='top'?-1:1);
+    if(alongZ) camera.up.set(0, 0, name==='top'?1:-1);
+    else camera.up.set(0, 0, name==='top'?-1:1);
   }
   controls.target.copy(c);
   controls.update();
@@ -264,27 +283,140 @@ function frameFromBounds(){
   box.getCenter(center);
   box.getSize(size);
   radius=Math.max(size.x, size.y, size.z)*0.5;
+  if(!(radius>1e-6)) radius=1;
+  longAxis=(size.z>size.x)?'z':'x';
+  camera.near=Math.max(radius*0.002, 0.01);
+  camera.far=Math.max(radius*50, 20);
+  camera.updateProjectionMatrix();
   controls.minDistance=radius*0.2;
-  controls.maxDistance=radius*12;
+  controls.maxDistance=radius*16;
 }
 
 function fmt(n){return n.toLocaleString('en-US')}
 
 function showCounts(info){
+  const file=currentModel?currentModel.file:'model';
   const q=[
-    [fmt(info.tris),'Triangles','every triangle in the v7 GLB'],
+    [fmt(info.tris),'Triangles','every triangle in '+file],
     [fmt(info.verts),'Vertices','unique vertex records in the GLB'],
     [fmt(info.meshes),'Parts','separate meshes, cameras and lights left out'],
-    [fmt(info.mats),'Materials','PBR materials with embedded textures'],
+    [fmt(info.mats),'Materials','PBR materials from the GLB'],
   ];
   $('counts').innerHTML=q.map(t=>`<div class="m"><b>${t[0]}</b><span>${t[1]}</span><i>${t[2]}</i></div>`).join('');
   const props=[
-    ['Source','rifle_v7.glb, exported from the approved v7 textured model (no-wear finish)'],
-    ['Orientation','muzzle right, grip down, optic up (Y-up glTF)'],
-    ['Left out','cameras, lights, ground, sky dome, and any aim-line helpers'],
-    ['Older versions','v5b low-poly, high-poly, exploded, and animated explode remain in the v5b viewer'],
-  ];
+    ['Source', currentModel.source],
+    ['Orientation', currentModel.orient],
+    ['Left out', currentModel.leftOut],
+  ].concat(currentModel.extraProps||[]);
   $('props').innerHTML=props.map(t=>`<tr><th>${t[0]}</th><td>${t[1]}</td></tr>`).join('');
+}
+
+function setUrlForModel(m){
+  const url=new URL(location.href);
+  if(m.value==='v7') url.searchParams.delete('model');
+  else url.searchParams.set('model', m.value);
+  history.replaceState(null, '', url);
+}
+
+function updateChrome(m){
+  const fpv=' <a href="fpv.html" style="margin-left:8px;font-weight:600">FPV mode (v6 rifle) &rarr;</a>';
+  $('sub').innerHTML=(m.blurb||'')+fpv;
+  document.title='Phronesis space tools 3D viewer \u2014 '+m.label;
+  document.querySelectorAll('#models button').forEach(b=>b.className=b.dataset.v===m.value?'on':'');
+  const front=document.querySelector('#views button[data-v="front"]');
+  const back=document.querySelector('#views button[data-v="back"]');
+  if(front) front.textContent=m.viewFront||'Front';
+  if(back) back.textContent=m.viewBack||'Rear';
+}
+
+function disposeRoot(){
+  clearHelpers();
+  restoreShadedMaterials();
+  if(!root) return;
+  scene.remove(root);
+  root.traverse(o=>{
+    if(o.geometry) o.geometry.dispose();
+  });
+  root=null;
+}
+
+function prepareLoadedScene(gltf, m){
+  root=gltf.scene;
+  scene.add(root);
+  let tris=0, verts=0, meshes=0;
+  const matSet=new Set();
+  root.traverse(o=>{
+    if(!o.isMesh||!o.geometry) return;
+    meshes+=1;
+    const g=o.geometry;
+    if(g.index) tris+=g.index.count/3;
+    else if(g.attributes.position) tris+=g.attributes.position.count/3;
+    if(g.attributes.position) verts+=g.attributes.position.count;
+    o.castShadow=false;
+    o.receiveShadow=false;
+    const mats=Array.isArray(o.material)?o.material:[o.material];
+    for(const mat of mats){
+      if(!mat) continue;
+      matSet.add(mat);
+      // Keep exported glass (BLEND + transmission) as-is. Double-side only opaque parts
+      // when the material is not already double-sided; do not flatten transparency.
+      if(!mat.userData._prepared){
+        mat.userData._prepared=true;
+        if(!isTransmissive(mat) && !mat.transparent){
+          mat.side=THREE.DoubleSide;
+        }
+        if(mat.emissiveIntensity!=null && mat.emissive && mat.emissive.getHex()!==0){
+          mat.emissiveIntensity=Math.max(mat.emissiveIntensity, 1.0);
+        }
+      }
+    }
+  });
+  frameFromBounds();
+  showCounts({tris:Math.round(tris), verts, meshes, mats:matSet.size});
+  applyMode(mode);
+  setView('side');
+}
+
+function loadModel(m, pushUrl=true){
+  if(!m||!m.file) return;
+  currentModel=m;
+  if(pushUrl) setUrlForModel(m);
+  updateChrome(m);
+  const token=++loadToken;
+  const url=new URL('./'+m.file, import.meta.url).href;
+  $('loaderr').style.display='none';
+  $('loaderr').textContent='';
+  $('status').textContent='Loading '+m.file+'\u2026';
+  $('note').textContent='Loading '+m.label+'\u2026';
+  $('counts').innerHTML='';
+  $('props').innerHTML='';
+  loader.load(url, (gltf)=>{
+    if(token!==loadToken) return;
+    disposeRoot();
+    prepareLoadedScene(gltf, m);
+    $('status').textContent='';
+  }, (ev)=>{
+    if(token!==loadToken) return;
+    if(ev.total) $('status').textContent='Loading '+m.file+' \u2014 '+Math.round(100*ev.loaded/ev.total)+'%';
+  }, (err)=>{
+    if(token!==loadToken) return;
+    $('loaderr').style.display='block';
+    $('loaderr').textContent='Could not load '+m.file+': '+(err&&err.message||err);
+    $('status').textContent='';
+    document.title='error';
+  });
+}
+
+function modelFromUrl(){
+  const q=new URLSearchParams(location.search).get('model');
+  if(!q) return MODELS.find(m=>m.value==='v7');
+  const found=MODELS.find(m=>m.value===q);
+  if(!found) return MODELS.find(m=>m.value==='v7');
+  if(found.href){
+    location.replace(found.href);
+    return null;
+  }
+  return found;
 }
 
 function makeButtons(){
@@ -293,9 +425,11 @@ function makeButtons(){
     const b=document.createElement('button');
     b.textContent=m.label;
     b.dataset.v=m.value;
-    if(m.value==='v7') b.className='on';
     b.onclick=()=>{
       if(m.href){ location.href=m.href; return; }
+      if(currentModel && currentModel.value===m.value) return;
+      mode='shaded';
+      loadModel(m, true);
     };
     models.appendChild(b);
   });
@@ -311,69 +445,34 @@ function makeButtons(){
     modes.appendChild(b);
   });
   const views=$('views');
-  VIEWS.forEach(v=>{
+  VIEW_ORDER.forEach(v=>{
     const b=document.createElement('button');
     b.textContent=v.label;
+    b.dataset.v=v.value;
     b.onclick=()=>setView(v.value);
     views.appendChild(b);
   });
 }
 
 canvas.addEventListener('dblclick', ()=>setView('side'));
+window.addEventListener('popstate', ()=>{
+  const m=modelFromUrl();
+  if(m && (!currentModel || currentModel.value!==m.value)){
+    mode='shaded';
+    loadModel(m, false);
+  }
+});
+
+makeButtons();
+resize();
+const initial=modelFromUrl();
+if(initial) loadModel(initial, false);
 
 function tick(){
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
-
-makeButtons();
-resize();
-$('status').textContent='Loading rifle_v7.glb\u2026';
-$('note').textContent='Loading the v7 model\u2026';
-
-const loader=new GLTFLoader();
-loader.load(GLB_URL, (gltf)=>{
-  root=gltf.scene;
-  scene.add(root);
-  let tris=0, verts=0, meshes=0;
-  const matSet=new Set();
-  root.traverse(o=>{
-    if(!o.isMesh||!o.geometry) return;
-    meshes+=1;
-    const g=o.geometry;
-    const idx=g.index?g.index.count: (g.attributes.position?g.attributes.position.count:0);
-    if(g.index) tris+=g.index.count/3;
-    else if(g.attributes.position) tris+=g.attributes.position.count/3;
-    if(g.attributes.position) verts+=g.attributes.position.count;
-    o.castShadow=false;
-    o.receiveShadow=false;
-    const mats=Array.isArray(o.material)?o.material:[o.material];
-    for(const mat of mats){
-      if(!mat) continue;
-      matSet.add(mat);
-      // keep exported emissive; a modest bump helps LED pips read in the studio
-      mat.side=THREE.DoubleSide;
-      if(mat.emissiveIntensity!=null && mat.emissive && mat.emissive.getHex()!==0){
-        mat.emissiveIntensity=Math.max(mat.emissiveIntensity, 1.0);
-      }
-    }
-  });
-  frameFromBounds();
-  showCounts({tris:Math.round(tris), verts, meshes, mats:matSet.size});
-  applyMode('shaded');
-  setView('side');
-  $('status').textContent='';
-  document.title='CR-10 rifle v7 3D viewer';
-}, (ev)=>{
-  if(ev.total) $('status').textContent='Loading rifle_v7.glb \u2014 '+Math.round(100*ev.loaded/ev.total)+'%';
-}, (err)=>{
-  $('loaderr').style.display='block';
-  $('loaderr').textContent='Could not load rifle_v7.glb: '+(err&&err.message||err);
-  $('status').textContent='';
-  document.title='error';
-});
-
 tick();
 </script>
 </body>
